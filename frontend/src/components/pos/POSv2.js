@@ -915,7 +915,9 @@ function POS() {
                 </div>
                 }
             </div>
-            <Modal isOpen={otherOpen} fade={false}>
+            {/* The "add product" pop-up (also opens when a scanned barcode is not in the inventory):
+                a bit bigger, with bold titles and text (TillLayout.css .pos2-add-product). */}
+            <Modal isOpen={otherOpen} fade={false} className='pos2-add-product'>
                 <Form onSubmit={addCustomProduct}>
                 <ModalHeader >
                     Add Custom Product

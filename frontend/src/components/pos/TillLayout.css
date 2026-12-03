@@ -17,3 +17,55 @@
         margin-top: 0.6rem !important;
     }
 }
+
+/* "Add Custom Product" pop-up (also opens when a scanned barcode is not in the inventory):
+   a bit wider, bigger and bold, so it is easy to read and fill in at the till. */
+/* The theme sizes dialogs with --bs-modal-width (500px); this one gets more room. */
+.pos2-add-product,
+.pos2-add-product .modal-dialog {
+    --bs-modal-width: 620px;
+}
+.pos2-add-product .modal-content {
+    width: 100% !important; /* the theme fixes the white card at 465px */
+}
+.pos2-add-product .modal-header,
+.pos2-add-product .modal-title {
+    font-size: 1.6rem !important;
+    font-weight: 800 !important;
+}
+.pos2-add-product .modal-body label {
+    font-size: 1.25rem;
+    font-weight: 800;
+    margin-top: 8px;
+}
+.pos2-add-product .modal-body .input {
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 12px;
+    font-size: 1.25rem;
+    font-weight: 700;
+    /* A visible box, so it is clear where to tap (the theme draws these inputs without a border). */
+    border: 1px solid #c9d2db !important;
+    border-radius: 8px;
+    background: #fff;
+}
+.pos2-add-product .modal-body .input:focus {
+    border-color: #04537d !important;
+    box-shadow: 0 0 0 3px rgba(4, 83, 125, 0.18);
+    outline: none;
+}
+.pos2-add-product .modal-body [class*="-control"] {
+    min-height: 48px;
+    font-size: 1.2rem;
+    font-weight: 700;
+}
+.pos2-add-product .custom-file-upload {
+    font-size: 1.15rem;
+    font-weight: 800;
+}
+.pos2-add-product .modal-footer .btn {
+    font-size: 1.15rem;
+    font-weight: 800;
+    min-height: 46px;
+    padding: 8px 22px;
+}
