@@ -1,13 +1,18 @@
 import axios from 'axios';
 import { IMAGE_URL } from '../../config';
-import { useEffect, useRef, useState } from 'react'
-import $ from 'jquery'
+import { useCallback, useEffect, useState } from 'react'
 import { formatDatefromTimestamp } from '../../helpers/utils';
 import toast from 'react-hot-toast';
+import { PagedFrame, usePagedRows } from '../common/PagedTable';
+
+// The Z reports. Before, jQuery DataTables drew them (and moved React's table around, a cause of
+// "removeChild" screen crashes); now only the page on screen is built (common/PagedTable.js),
+// with the same columns, 40 a page, search and no sorting, as before.
+const NO_COLUMNS = {};
 
 function Report() {
-    const tableRef = useRef(null);
     const [reports, setReports] = useState([])
+    const [search, setSearch] = useState('')
 
     useEffect(()=> {
         axios.get(`orders/reports`).then(({data}) => {
@@ -15,41 +20,19 @@ function Report() {
         }).catch(()=> {})
     },[])
 
-    useEffect(()=> {
-        
-        $(tableRef.current).DataTable({
-            data: reports,
-            columns:[
-                { title:'ID', data:'id'},
-                { title:'Generated On', data:null, render: row => formatDatefromTimestamp(row.date)},
-                { title:"Action", data:null, render:row => `<a target="_blank" class="btn btn-sm text-decoration-none btn-info" href="${IMAGE_URL}/${row.path}" download type="button" data-index="${reports.indexOf(row)}">View</a>
-                <span data-id="${row.id}" style="border:1px solid" class=" ms-4 btn btn-sm text-danger btn-rounded del">Delete</span>` },
-            ],
-            paging: true,
-            searching: true,
-            info: true,
-            ordering: false,
-            pageLength: 40
-        });
+    const remove = ID => {
+        axios.get(`orders/remove-report/${ID}`).then(({data}) => {
+            if(data.status) {
+                toast.success(data.message)
+                setReports(list => list.filter( i => i.id!== parseInt(ID)))
+            } else {
+                toast.error(data.message)
+            }
+        }).catch(()=> toast.error("Something went wrong!"))
+    }
 
-        $(tableRef.current).on('click', '.del', function(e){
-            const ID = this.dataset.id
-            axios.get(`orders/remove-report/${ID}`).then(({data}) => {
-                if(data.status) {
-                    toast.success(data.message)
-                    setReports(reports.filter( i => i.id!== parseInt(ID)))
-                } else {
-                    toast.error(data.message)
-                }
-            }).catch(()=> toast.error("Something went wrong!"))
-        })
-
-        return () => {
-            $(tableRef.current).off('click', '.del')
-            $(tableRef.current).DataTable().destroy()
-        }
-
-    },[reports])
+    const rowText = useCallback(row => `${row.id}  ${formatDatefromTimestamp(row.date)}  View  Delete`, []);
+    const paging = usePagedRows(reports, { search, toText: rowText, columns: NO_COLUMNS, initialSort: null, lengths: [10, 25, 40, 50, 100], initialLength: 40 });
 
     return (
     <div className="content-wrapper" style={{width:'100%'}}>
@@ -58,7 +41,30 @@ function Report() {
                 <div className="card mt-5">
                     <div className="card-body">
                         <div className="table-responsive">
-                            <table className="table table-hover table-bordered" ref={tableRef} />
+                            <PagedFrame paging={paging} search={search} onSearch={setSearch} idPrefix="reports">
+                            <table className="table table-hover table-bordered dataTable" style={{width:'100%'}}>
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Generated On</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {paging.pageRows.map(row => (
+                                        <tr key={row.id}>
+                                            <td>{row.id}</td>
+                                            <td>{formatDatefromTimestamp(row.date)}</td>
+                                            <td>
+                                                <a target="_blank" rel="noreferrer" className="btn btn-sm text-decoration-none btn-info" href={`${IMAGE_URL}/${row.path}`} download type="button">View</a>
+                                                <span style={{border:'1px solid'}} className=" ms-4 btn btn-sm text-danger btn-rounded del" onClick={() => remove(row.id)}>Delete</span>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                    {!paging.pageRows.length && <tr><td colSpan={3} className='dt-empty'>{reports.length ? 'No matching records found' : 'No data available in table'}</td></tr>}
+                                </tbody>
+                            </table>
+                            </PagedFrame>
                         </div>
                     </div>
                 </div>

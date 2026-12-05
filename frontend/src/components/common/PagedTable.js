@@ -1,19 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
-// Search, sorting and pages for the Inventory list, in the app itself: only the rows of the page
-// on screen are built. Before, jQuery DataTables was handed a table with every product (7,000+
-// rows, each with an input, a switch and a picture), which took 10-20 s on every visit to show 15.
+// Search, sorting and pages for the lists (Inventory, Products, Sales, Reports), in the app
+// itself: only the rows of the page on screen are built. Before, jQuery DataTables was handed
+// every row (7,000+ products, 77,000 orders), which took 10-20 s and froze the till; it also moved
+// React's table around, which can crash a screen ("removeChild ... not a child of this node").
 // The markup copies DataTables 2 (dt-container, dt-search, dt-paging ...), so its stylesheet
 // (datatables.net-dt, imported in App.js) styles it exactly as before.
 
 const fold = (text) => String(text ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-/** DataTables' "smart" search: every word of the search must appear somewhere in the row. */
+/** DataTables' "smart" search: every word (or "quoted phrase") must appear somewhere in the row. */
 export const matchesSearch = (haystack, search) => {
-    const words = fold(search).split(/\s+/).filter(Boolean);
-    if (!words.length) return true;
+    const terms = (String(search ?? '').match(/"[^"]*"|\S+/g) || []).map((t) => fold(t.replace(/^"|"$/g, ''))).filter(Boolean);
+    if (!terms.length) return true;
     const text = fold(haystack);
-    return words.every((word) => text.includes(word));
+    return terms.every((term) => text.includes(term));
 };
 
 // The same orders DataTables 2 used, so the list comes out in the same order as before:
@@ -45,8 +46,8 @@ export const textType = (values) => (values.some((v) => typeof v === 'string' &&
  * rows: all rows; search: the search text; toText(row): the searchable text of a row;
  * columns: { key: { value(row), type: 'number' | 'string' } } that can be sorted.
  */
-export function usePagedRows(rows, { search, toText, columns, initialSort, lengths = [15, 25, 50] }) {
-    const [pageLength, setPageLength] = useState(lengths[0]);
+export function usePagedRows(rows, { search, toText, columns, initialSort, lengths = [15, 25, 50], initialLength, totalCount }) {
+    const [pageLength, setPageLength] = useState(initialLength || lengths[0]);
     const [page, setPage] = useState(0);
     const [sort, setSort] = useState(initialSort); // { key, dir: 'asc' | 'desc' }
 
@@ -76,7 +77,7 @@ export function usePagedRows(rows, { search, toText, columns, initialSort, lengt
 
     return {
         pageRows: sorted.slice(page * pageLength, (page + 1) * pageLength),
-        total: rows.length,
+        total: totalCount ?? rows.length, // before a filter outside the search (e.g. a category)
         matched: sorted.length,
         page,
         pages,
@@ -115,7 +116,7 @@ function pageNumbers(page, pages) {
 }
 
 /** Search box and "entries per page" above the table, info and page buttons below (DataTables markup). */
-export function PagedFrame({ paging, search, onSearch, onSearchClick, children, unit = 'entries' }) {
+export function PagedFrame({ paging, search, onSearch, onSearchClick, children, unit = 'entries', one = 'entry', idPrefix = 'list' }) {
     const { page, pages, setPage, pageLength, setPageLength, lengths, matched, total } = paging;
     const first = matched ? page * pageLength + 1 : 0;
     const last = Math.min(matched, (page + 1) * pageLength);
@@ -141,18 +142,18 @@ export function PagedFrame({ paging, search, onSearch, onSearchClick, children, 
             <div className="dt-layout-row">
                 <div className="dt-layout-cell dt-layout-start">
                     <div className="dt-length">
-                        <select className="dt-input" id="inventory-length" value={pageLength} onChange={(e) => setPageLength(Number(e.target.value))}>
+                        <select className="dt-input" id={`${idPrefix}-length`} value={pageLength} onChange={(e) => setPageLength(Number(e.target.value))}>
                             {lengths.map((l) => (
                                 <option key={l} value={l}>{l}</option>
                             ))}
                         </select>
-                        <label htmlFor="inventory-length"> {unit} per page</label>
+                        <label htmlFor={`${idPrefix}-length`}> {unit} per page</label>
                     </div>
                 </div>
                 <div className="dt-layout-cell dt-layout-end">
                     <div className="dt-search">
-                        <label htmlFor="inventory-search">Search:</label>
-                        <input type="search" className="dt-input" id="inventory-search" value={search} onChange={(e) => onSearch(e.target.value)} onClick={onSearchClick} />
+                        <label htmlFor={`${idPrefix}-search`}>Search:</label>
+                        <input type="search" className="dt-input" id={`${idPrefix}-search`} value={search} onChange={(e) => onSearch(e.target.value)} onClick={onSearchClick} />
                     </div>
                 </div>
             </div>
@@ -162,8 +163,8 @@ export function PagedFrame({ paging, search, onSearch, onSearchClick, children, 
             <div className="dt-layout-row">
                 <div className="dt-layout-cell dt-layout-start">
                     <div className="dt-info" aria-live="polite" role="status">
-                        {matched ? `Showing ${n(first)} to ${n(last)} of ${n(matched)} ${unit}` : `Showing 0 to 0 of 0 ${unit}`}
-                        {matched !== total ? ` (filtered from ${n(total)} total ${unit})` : ''}
+                        {matched ? `Showing ${n(first)} to ${n(last)} of ${n(matched)} ${matched === 1 ? one : unit}` : `Showing 0 to 0 of 0 ${unit}`}
+                        {matched !== total ? ` (filtered from ${n(total)} total ${total === 1 ? one : unit})` : ''}
                     </div>
                 </div>
                 <div className="dt-layout-cell dt-layout-end">

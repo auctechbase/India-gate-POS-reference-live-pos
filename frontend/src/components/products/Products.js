@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TouchKeyboard from '../common/TouchKeyboard';
 import $ from "jquery";
 import { useDispatch, useSelector } from "react-redux";
@@ -13,15 +13,19 @@ import { useSearch } from '../../contexts/SearchContext'
 import SearchBoard from "../pos/SearchBoard";
 import 'select2';
 import 'select2/dist/css/select2.min.css';
-let listTable
-let deleting = false;
-let copyRowData=[]
+import { PagedFrame, SortHeader, matchesSearch, textType, usePagedRows } from '../common/PagedTable';
+
+// Products list and grid: only the page on screen is built (components/common/PagedTable.js).
+// Before, jQuery DataTables drew every product and moved the table behind React's back; with the
+// "deleting" switch that skipped its clean-up after an edit or a delete, that could crash the
+// screen ("removeChild ... not a child of this node", shop's till 2026-12-05).
+const isNumberOrEmpty = v => v === null || v === undefined || String(v).trim() === '' || /^-?\d+(\.\d+)?$/.test(String(v).trim());
+/** The description column as DataTables sorted it: the shown text (shortened, then the full text). */
+const descriptionText = desc => { const d = desc ?? ''; return `${wrapText(d, 45)} ${d.length > 45 ? d : ''}`.trim(); };
+const NO_TEXT = () => '';
+const NO_COLUMNS = {};
+
 const Products = () => {
-    useEffect(()=>{
-        deleting=false
-    },[])
-    const listtableRef = useRef();
-    const tableRef = useRef();
     const selectRef = useRef();
     const keyboardRef = useRef();
     const dispatch = useDispatch()
@@ -33,9 +37,8 @@ const Products = () => {
     const [ rowData, setRowData ] = useState([]);
     const {currency, hasKeyboard, appKey } = useSelector( state=> state.auth );
     const [modal, setModal ] = useState(false);
-    const { data, isSuccess, isLoading } = useGetProductsQuery();
+    const { data, isSuccess } = useGetProductsQuery();
     let [ editingProduct, setEditingProduct ] = useState({});
-    const [ loading, setLoading ] = useState(isLoading)
     const [ cats, setCats ] = useState([]);
     const [ taxes, setTaxes ] = useState([]);
     const [ uploadedSrc, setPlaceholder ] = useState('');
@@ -58,16 +61,11 @@ const Products = () => {
         }
     }
 
-    const refer = e =>{ 
-        let {img} = e.target.dataset;
-        preview([img], img?.indexOf('https:')===-1)
-    }
     const handleImgError = e => {
         e.target.src = labelImg
     }
 
     const handleProductUpdate = async(e) => {
-        deleting=true; // just for prevent re-initiation of data-table
         e.preventDefault();
         let fd = new FormData();
         if(editingProduct.catName) {
@@ -89,20 +87,10 @@ const Products = () => {
             });
             if(data.status) {
                 toast.success("Product updated!");
-                console.log(data.updated)
-                let updatedRow = [editingProduct.name, editingProduct.catName, currency+editingProduct.price, editingProduct.code ]
-                $(`tr#${editingProduct.id} td`).each(function(k,v) {
-                    if(k===1 && editingProduct.category_id) {
-                        v.innerText = cats.find( c => c.id===parseInt(editingProduct.category_id)).name
-                    } else if(updatedRow[k]){
-                        v.innerText = updatedRow[k]
-                    }
-                })
                 if(data.updated.image && (data.updated.image).indexOf('products')!==-1) {
-                    deleting=false
                     setPlaceholder(null)
                 }
-                copyRowData = copyRowData.map( i => i.id===editingProduct.id ? editingProduct: i)
+                // The list redraws from the products list (before, its cells were patched by hand).
                 dispatch(
                     commonApiSlice.util.updateQueryData('getProducts', undefined, (draft) => {
                         const {products} = draft
@@ -150,32 +138,22 @@ const Products = () => {
     }
     const [preset, setPreset] = useState('');
 
-    const edit = (e) => {
-        let {id} = e.target.dataset;
-        let product = copyRowData.find( item => item.id === parseInt(id))
-        console.log(product)
+    const edit = (product) => {
         setEditingProduct(product);
         setModal(true)
     }
 
-    const search = e => {
-        setFocused(true);
-        setSearchQuery(e.target.value)
-    }
-
-    async function removeProduct(e) {
-        // return console.log(el.target)
+    async function removeProduct(id) {
         if(window.confirm("Are you sure")) {
-            const {id} = e.target.dataset;
             try {
-                deleting = true
-                // await deleteProduct({id:id+"_"+appKey}).unwrap(); 
                 const {data} = await axios.get(`/products/remove/${id+'_'+appKey}`); 
                 if(data.status) {
-                    const row = listTable.row(`#${id}`)
-                    if(row.length) {
-                        row.remove().draw(false)
-                    }
+                    // The row goes away with the products list (before: removed from the table by hand).
+                    dispatch(
+                        commonApiSlice.util.updateQueryData('getProducts', undefined, (draft) => {
+                            if (draft?.products) draft['products'] = draft.products.filter( product => product?.id !== parseInt(id) )
+                        })
+                    )
                     if(data.disconnected) {
                         Warning("Product not deleted on phone due to internet!")
                     }
@@ -236,10 +214,6 @@ const Products = () => {
     }
 
     useEffect(()=> {
-        setLoading(loading)
-    },[loading])
-
-    useEffect(()=> {
         if(catSuccess){
             setCats(categories.categories)
         }
@@ -249,224 +223,65 @@ const Products = () => {
         if(taxAaGaya) setTaxes(taxess.taxes);
     },[taxess, taxAaGaya])
 
-    useEffect(() => {
-        if(rowData.length) {
-            if(deleting) return console.log("not drawing")
-            $(tableRef.current).DataTable({
-              data: rowData,
-              columns: [
-                { 
-                    title: "",
-                    render: (data, type, row) => {
-                        return `<div class="card-body d-flex grid-view w-100">
-                            <div class="col-9 d-block" >
-                                <div class="row">
-                                    <strong class="wrapped-text">${wrapText(row.name, 50)}<span class="${row.name?.length > 28? 'tooltiptext':`d-none`}">${row.name}</span></strong>
-                                </div>
-                                <div class="row mt-2" >
-                                    <p> Price: ${currency+' '+row?.price}
-                                        <button class="btn btn-sm ms-2 bcode" style="border:1px solid gray" data-code="${row.code}" data-name="${row.name}" data-price="${row.price}">
-                                            <i class="fa-solid fa-barcode" style="font-size:1rem"></i>    
-                                        </button>
-                                    </p>
-                                </div> 
-                            </div>
-                            <div class="col-3 text-center position-relative">
-                                <img src="${dealHost(row.image??labelImg)}"  alt=''/>
-                                <div class='image-container d-none' style="background-image:url(${dealHost(row.image??labelImg)}); background-size:cover;background-repeat:no-repeat" />
-                                
-                            </div>
-                        </div>`
-                    }
-                }, 
-                { 
-                    title: "",
-                    render: (data, type, row) => {
-                        return `<div class="card-body d-flex grid-view w-100">
-                            <div class="col-9 d-block" >
-                                <div class="row">
-                                    <strong class="wrapped-text">${wrapText(row.name, 50)}<span class="${row.name.length > 28? 'tooltiptext':`d-none`}">${row.name}</span></strong>
-                                </div>
-                                <div class="row mt-2" >
-                                    <p> Price: ${currency+' '+row.price}
-                                        <button class="btn btn-sm ms-2 bcode" style="border:1px solid gray" data-code="${row.code}" data-name="${row.name}" data-price="${row.price}">
-                                            <i class="fa-solid fa-barcode" style="font-size:1rem"></i>    
-                                        </button>
-                                    </p>
-                                </div> 
-                            </div>
-                            <div class="col-3 text-center position-relative">
-                                <img src="${dealHost(row.image??labelImg)}" onerror="this.src='${labelImg}'" alt=''/>
-                                <div class='image-container d-none' style="background-image:url(${dealHost(row.image)}); background-size:cover;background-repeat:no-repeat" />
-                                
-                            </div>
-                        </div>`
-                    }
-                }, 
-                { 
-                    title: "",
-                    render: (data, type, row) => {
-                        return `<div class="card-body d-flex grid-view w-100">
-                            <div class="col-9 d-block" >
-                                <div class="row">
-                                    <strong class="wrapped-text">${wrapText(row.name, 50)}<span class="${row.name.length > 28? 'tooltiptext':`d-none`}">${row.name}</span></strong>
-                                </div>
-                                <div class="row mt-2" >
-                                    <p> Price: ${currency+' '+row.price}
-                                        <button class="btn btn-sm ms-2 bcode" style="border:1px solid gray" data-code="${row.code}" data-name="${row.name}" data-price="${row.price}">
-                                            <i class="fa-solid fa-barcode" style="font-size:1rem"></i>
-                                        </button>
-                                    </p>
-                                </div> 
-                            </div>
-                            <div class="col-3 text-center position-relative">
-                                <img src="${dealHost(row.image??labelImg)}" onerror="this.src='${labelImg}'" alt=''/>
-                                <div class='image-container d-none' style="background-image:url(${dealHost(row.image??labelImg)}); background-size:cover;background-repeat:no-repeat" />
-                            </div>
-                        </div>`
-                    }
-                }
-              ],
-              searching: true,
-              info: true,
-              processing:true,
-              ordering: true,
-              lengthMenu:[ 10,25,50]
-            });
-            $(tableRef.current).on('click', '.image-container', e => refer(e))
-            $(tableRef.current).on('click', '.bcode.btn', e => printBarcode(e.target.dataset))
-            $(tableRef.current).on('click', '.dt-layout-table', () => setFocused(''))
-        }
-        $.fn.DataTable.ext.errMode = 'none';
-        return () => {
-            if(!deleting) {
-                $(tableRef.current).off('click', '.image-container')
-                $(tableRef.current).off('click', '.bcode.btn')
-                $(tableRef.current).DataTable().destroy();}
-            }
-
-    }, [view, rowData]);
-
-    useEffect(() => {
-
-        if(rowData.length) {
-            if(rowData.length===0) return
-            if(deleting) return
-            $(listtableRef.current).DataTable().destroy();
-            listTable = $(listtableRef.current).DataTable({
-                data: rowData,
-                columns: [
-                    { data: "name", title: "Name" },
-                    { data: "catName", title: "Category" },
-                    { 
-                        data: null, 
-                        title: "Price",
-                        render: (data,type, row) => {
-                            return `${currency} ${row.price}`
-                        }
-                    },
-                    { data: "code", title: "Barcode" },
-                    {   
-                        data: null, 
-                        title: "Description",
-                        render: (data, type, row) => `
-                            <p class="wrapped-text">
-                                ${wrapText(row.sales_desc??'', 45)}
-                                ${row.sales_desc?.length > 45? `<span class="tooltiptext">${row.sales_desc}</span>`:''}
-                            </p>
-                        `
-                    },
-                    {   
-                        data: null,
-                        title: "Image",
-                        render: (data, type, row) => `<div class="position-relative img">
-                                <img 
-                                    class='img-fluid img-thumbnail'
-                                    src="${dealHost(row.image??labelImg)}"
-                                    alt=''
-                                    data-img="${row.image}"
-                                    onerror="this.src='${labelImg}'"
-                                />
-                            </div>`,
-                    },
-                    {
-                      data: null, // No direct data, render custom content
-                      title: "Actions",
-                      
-                      render: (data, type, row) => {
-                        return `
-                          <button class="edit-list btn btn-success btn-sm btn-rounded" data-id="${row.id}">Edit</button>
-                          ${row.code ? `<button class="barcode-list btn btn-success btn-sm btn-rounded" data-code="${row.code}" data-name="${row.name}" data-price="${row.price}">Barcode</button>`:''}
-                          <button class="delete-list btn btn-danger btn-sm btn-rounded" data-id="${row.id}">Delete</button>
-                        `}
-                    },
-                ],
-                rowCallback: function (row, data) {
-                    $(row).addClass(data.id+'_')
-                },
-                searching: true,
-                info: true,
-                order:[],
-                ordering: true,
-                deferRender:true,
-                lengthMenu:[ 15,25,50],
-                rowId: "id"
-            });
-
-            $(listtableRef.current).on('click', '.edit-list.btn', e => edit(e))
-            $(listtableRef.current).on('click', '.barcode-list.btn', e => printBarcode(e.target.dataset))
-            $(listtableRef.current).on('click', '.delete-list.btn', e => removeProduct(e))
-            $(listtableRef.current).on('click', '.img-thumbnail', e => refer(e))
-            $(listtableRef.current).on('keyup', 'input[type="search"]', e => search(e))
-            $('.dt-input').on('click', ()=> setFocused(true))
-            $('table').on('click', () => setFocused(false))
-        }
-        $.fn.DataTable.ext.errMode = 'none';
-        $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-            const nameFilter = $('select[name=cats]').val();
-            const name = data[1]; // column 0 = Category
-
-            if (!nameFilter || name === nameFilter) {
-                return true;
-            }
-            return false;
-        });
-
-        $('select[name=cats]').select2()
-        $('select[name=cats]').on('change', function(){
-            listTable.draw()
-        })
-
-        return () => {
-            if(!deleting) {
-                $('.dt-input').on('click', ()=> setFocused(false))
-                $(listtableRef.current).off('click', '.barcode-list.btn');
-                $(listtableRef.current).off('click', '.delete-list.btn');
-                $(listtableRef.current).off('click', '.img-thumbnail');
-                $(listtableRef?.current).DataTable().destroy();
-                $.fn.dataTable.ext.search.pop();
-            }
-        }
-
-    }, [view, rowData]);
-
+    // Search: the box, the top bar's search and the on-screen search keyboard share searchQuery;
+    // cleared when leaving the page, as before.
+    const [ filter, setFilter ] = useState('');
     useEffect(()=>{
-        $('.dt-input').val(searchQuery).trigger('keyup')
-        return () => setSearchQuery('')
+        setFilter(typeof searchQuery === 'string' ? searchQuery : '')
     },[searchQuery])
+    useEffect(() => () => setSearchQuery(''), [setSearchQuery])
+    const onSearch = value => { setFilter(value); setSearchQuery(value) }
 
     useEffect(()=> {
         keyboardRef.current?.setInput(preset)
     },[preset])
 
-    const handleView = view => {
-        deleting = false
-        if(view==='grid') {
-            $(listtableRef.current).DataTable().destroy();
-        } else {
-            $(tableRef.current).DataTable().destroy();
-        }
-        setView(view)
+    // "Filter by Category" keeps its select2 look; select2 reports a choice as a jQuery change.
+    const [ catFilter, setCatFilter ] = useState('');
+    useEffect(() => {
+        const select = $('select[name=cats]');
+        select.select2();
+        select.on('change', () => setCatFilter(select.val() || ''));
+        return () => {
+            select.off('change');
+            try { select.select2('destroy'); } catch (e) { /* already gone */ }
+        };
+    }, []);
+    const shown = useMemo(() => (catFilter ? rowData.filter(row => (row.catName ?? '') === catFilter) : rowData), [rowData, catFilter]);
+
+    // The list: searched over the shown columns (as DataTables), in the products' own order until a
+    // title is tapped; sorted as DataTables did (its type detection on the values).
+    const rowText = useCallback(row => [row.name, row.catName ?? '', `${currency} ${row.price}`, row.code ?? '', descriptionText(row.sales_desc), 'Edit', row.code ? 'Barcode' : '', 'Delete'].join('  '), [currency]);
+    const columns = useMemo(() => {
+        const names = rowData.map(r => r.name);
+        const categories = rowData.map(r => r.catName);
+        const codes = rowData.map(r => r.code);
+        return {
+            name: { value: r => r.name, type: textType(names) },
+            category: { value: r => r.catName, type: textType(categories) },
+            price: { value: r => r.price, type: 'number' },
+            code: { value: r => r.code, type: codes.every(isNumberOrEmpty) ? 'number' : textType(codes) },
+            description: { value: r => descriptionText(r.sales_desc).toLowerCase(), type: 'ascii' },
+        };
+    }, [rowData]);
+    const listPaging = usePagedRows(shown, { search: filter, toText: rowText, columns, initialSort: null, totalCount: rowData.length });
+
+    // The grid: three different products to a row (before, each row showed one product three
+    // times), 10/25/50 rows a page, the same search and category.
+    const gridRows = useMemo(() => {
+        const list = shown.filter(p => matchesSearch(rowText(p), filter));
+        const rows = [];
+        for (let i = 0; i < list.length; i += 3) rows.push(list.slice(i, i + 3));
+        return rows;
+    }, [shown, filter, rowText]);
+    const gridPaging = usePagedRows(gridRows, { search: '', toText: NO_TEXT, columns: NO_COLUMNS, initialSort: null, lengths: [10, 25, 50] });
+    const setGridPage = gridPaging.setPage;
+    useEffect(() => setGridPage(0), [filter, catFilter, setGridPage]);
+
+    const handleView = view => setView(view)
+
+    const openImage = image => {
+        if (image) preview([image], image.indexOf('https:') === -1)
     }
 
     const printBarcode = dataset => {
@@ -478,22 +293,7 @@ const Products = () => {
     }
    
     useEffect(()=> {
-        if(isSuccess)
-        { 
-            setRowData(data.products)
-            let prs=[]
-            data.products.forEach( item => {
-                if(!item.code && prs.indexOf(item.name.trim())!== -1) {
-                    console.log("ye duplicate hai "+ item.name)
-                } else {
-                    if(!item.code) {
-                        prs.push(item.name);
-                    }
-                }
-            })
-            copyRowData = data.products
-        }
-        return ()=> setRowData([])
+        if(isSuccess) setRowData(data.products)
     },[isSuccess, data])
   
     return (
@@ -517,9 +317,88 @@ const Products = () => {
                         </div>
                     </div>
                     <div className="card-body table-responsive">
-                        {view==='list' && <table className='table' ref={listtableRef} />}
-                        {view === 'grid' && <table ref={tableRef} className='table grid-view' />}
-                        { loading ? <LoaderIcon /> : (rowData.length === 0 ? <h3>No products yet..</h3>: null )  }
+                        {view==='list' && (
+                            <PagedFrame paging={listPaging} search={filter} onSearch={onSearch} onSearchClick={() => setFocused(true)} idPrefix="products">
+                            <table className='table dataTable' style={{width:'100%'}} onClick={() => setFocused(false)}>
+                                <thead>
+                                    <tr>
+                                        <SortHeader label="Name" columnKey="name" paging={listPaging} />
+                                        <SortHeader label="Category" columnKey="category" paging={listPaging} />
+                                        <SortHeader label="Price" columnKey="price" paging={listPaging} />
+                                        <SortHeader label="Barcode" columnKey="code" paging={listPaging} />
+                                        <SortHeader label="Description" columnKey="description" paging={listPaging} />
+                                        <th>Image</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {listPaging.pageRows.map(row => (
+                                        <tr key={row.id} id={row.id} className={`${row.id}_`}>
+                                            <td>{row.name}</td>
+                                            <td>{row.catName}</td>
+                                            <td>{`${currency} ${row.price}`}</td>
+                                            <td>{row.code}</td>
+                                            <td>
+                                                <p className="wrapped-text">
+                                                    {wrapText(row.sales_desc ?? '', 45)}
+                                                    {row.sales_desc?.length > 45 ? <span className="tooltiptext">{row.sales_desc}</span> : null}
+                                                </p>
+                                            </td>
+                                            <td>
+                                                <div className="position-relative img">
+                                                    <img className='img-fluid img-thumbnail' src={dealHost(row.image ?? labelImg)} alt='' onError={handleImgError} onClick={() => openImage(row.image)} />
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <button type="button" className="edit-list btn btn-success btn-sm btn-rounded" onClick={() => edit(row)}>Edit</button>
+                                                {row.code ? <> <button type="button" className="barcode-list btn btn-success btn-sm btn-rounded" onClick={() => printBarcode({ code: String(row.code), name: String(row.name), price: String(row.price) })}>Barcode</button></> : null}
+                                                {' '}<button type="button" className="delete-list btn btn-danger btn-sm btn-rounded" onClick={() => removeProduct(row.id)}>Delete</button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                    {!listPaging.pageRows.length && <tr><td colSpan={7} className='dt-empty'>{!isSuccess ? 'Loading…' : rowData.length ? 'No matching records found' : 'No data available in table'}</td></tr>}
+                                </tbody>
+                            </table>
+                            </PagedFrame>
+                        )}
+                        {view === 'grid' && (
+                            <PagedFrame paging={gridPaging} search={filter} onSearch={onSearch} onSearchClick={() => setFocused(true)} idPrefix="products-grid">
+                            <table className='table grid-view dataTable' style={{width:'100%'}} onClick={() => setFocused(false)}>
+                                <thead>
+                                    <tr className='d-none'><th></th><th></th><th></th></tr>
+                                </thead>
+                                <tbody>
+                                    {gridPaging.pageRows.map(cells => (
+                                        <tr key={cells.map(c => c.id).join('-')}>
+                                            {cells.map(row => (
+                                                <td key={row.id}>
+                                                    <div className="card-body d-flex grid-view w-100">
+                                                        <div className="col-9 d-block">
+                                                            <div className="row">
+                                                                <strong className="wrapped-text">{wrapText(row.name, 50)}<span className={row.name?.length > 28 ? 'tooltiptext' : 'd-none'}>{row.name}</span></strong>
+                                                            </div>
+                                                            <div className="row mt-2">
+                                                                <p> Price: {currency + ' ' + row.price}
+                                                                    <button type="button" className="btn btn-sm ms-2 bcode" style={{border:'1px solid gray'}} onClick={() => printBarcode({ code: String(row.code), name: String(row.name), price: String(row.price) })}>
+                                                                        <i className="fa-solid fa-barcode" style={{fontSize:'1rem'}}></i>
+                                                                    </button>
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                        <div className="col-3 text-center position-relative">
+                                                            <img src={dealHost(row.image ?? labelImg)} onError={handleImgError} alt='' />
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                            ))}
+                                        </tr>
+                                    ))}
+                                    {!gridPaging.pageRows.length && <tr><td colSpan={3} className='dt-empty'>{!isSuccess ? 'Loading…' : rowData.length ? 'No matching records found' : 'No data available in table'}</td></tr>}
+                                </tbody>
+                            </table>
+                            </PagedFrame>
+                        )}
+                        { !isSuccess ? <LoaderIcon /> : (rowData.length === 0 ? <h3>No products yet..</h3>: null )  }
                     </div>
                    
                     <Modal isOpen={modal} toggle={toggleModal} className="modal-md" style={{padding:0}}> 

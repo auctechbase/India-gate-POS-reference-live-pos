@@ -19,6 +19,7 @@ const { toNumber, round2, parseTaxRate, includedTax, cashPortion, paymentBreakdo
 const { generatePdf, getCurrentDate } = require('../utils');
 const config = require('../config');
 const log = require('../utils/log');
+const orderList = require('../utils/orderList');
 
 let b64;
 const logoPath = config.findLogoPath();
@@ -50,6 +51,49 @@ router.get('/', fetchuser, async (req, res) => {
         return res.json({ status: true, orders: await orders });
     } catch (error) {
         return res.json({ status: false, orders: [], message: error.message });
+    }
+});
+
+// The Sales list one page at a time (utils/orderList.js): GET / sent every order with its cart
+// (56 MB for the shop's 77,000 orders), which froze the till. Same rule as GET /: an admin sees
+// every order, a cashier their own.
+async function listScope(req) {
+    const me = await User.query().findById(req.user.id);
+    if (!me) return null;
+    return { cashierId: me.type === 'admin' ? null : me.id, currency: String(req.query.currency || '€').slice(0, 5) };
+}
+
+// The rows are kept 10 s per user, so turning pages and typing a search answer at once; a new sale
+// shows up within 10 s.
+const listCache = new Map();
+async function listRows(scope) {
+    const key = `${scope.cashierId}|${scope.currency}`;
+    const hit = listCache.get(key);
+    if (hit && Date.now() - hit.at < 10000) return hit.rows;
+    const rows = await orderList.loadRows(Order.knex(), scope);
+    listCache.set(key, { at: Date.now(), rows });
+    return rows;
+}
+
+router.get('/list', fetchuser, async (req, res) => {
+    try {
+        const scope = await listScope(req);
+        if (!scope) return res.status(401).json({ status: false, rows: [] });
+        const rows = await listRows(scope);
+        const { search, date, sort, dir, start, length } = req.query;
+        return res.json({ status: true, ...orderList.pageOf(rows, { search, date, sort, dir, start, length }) });
+    } catch (error) {
+        return res.json({ status: false, rows: [], total: 0, filtered: 0, message: error.message });
+    }
+});
+
+router.get('/dates', fetchuser, async (req, res) => {
+    try {
+        const scope = await listScope(req);
+        if (!scope) return res.status(401).json({ status: false, dates: [] });
+        return res.json({ status: true, dates: orderList.datesOf(await listRows(scope)) });
+    } catch (error) {
+        return res.json({ status: false, dates: [], message: error.message });
     }
 });
 

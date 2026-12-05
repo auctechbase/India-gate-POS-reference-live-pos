@@ -3,6 +3,8 @@ import { BACKEND_URL } from './config';
 import Themeroutes from "./routes/Router";
 
 import ShowError from './components/errors/ShowError';
+import ScreenErrorBoundary from './components/errors/ScreenErrorBoundary';
+import { reportToLog } from './helpers/errorLog';
 import "./asset/css/materialdesignicons.min.css";
 import "./asset/css/all.min.css";
 import "./asset/css/fontawesome.min.css";
@@ -56,13 +58,21 @@ function App() {
         window.electronAPI?.hasError(handleError);
     },[])
     
+    // Which screen is open, in the POS log: a later "stopped responding" or crash can then be
+    // traced to the screen it happened on (the log of 2026-12-05 could not tell).
+    useEffect(() => {
+        reportToLog('screen', `Opened ${location.pathname}`, '', 'info');
+    }, [location.pathname])
+
     const routing = useRoutes(Themeroutes);
     if(error) {
         if(errorCode===500) {
             return <ShowError error={error}/>
         }
     }
-    return routing;
+    // A screen that crashes shows "This screen had a problem" with Back to home / Reload instead of
+    // a blank POS. Without a crash it changes nothing (the screens stay mounted as before).
+    return <ScreenErrorBoundary screen={location.pathname}>{routing}</ScreenErrorBoundary>;
 }
 
 export default App;

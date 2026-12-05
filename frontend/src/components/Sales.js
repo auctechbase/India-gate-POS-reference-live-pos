@@ -3,7 +3,7 @@ import $ from 'jquery';
 import { Link } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { f, formatDatefromTimestamp, Warning } from '../helpers/utils';
+import { f, Warning } from '../helpers/utils';
 import {Modal, ModalHeader, ModalBody, ModalFooter, Form, Card, CardBody } from 'reactstrap';
 import toast from 'react-hot-toast';
 import { useSearch } from '../contexts/SearchContext';
@@ -14,16 +14,14 @@ import 'select2';
 import { printDivById } from '../helpers/attachments';
 import { calTax, sanitize, TaxTable } from './layouts/Navbar';
 import Analytics from './analytics/Analytics';
-$.fn.DataTable.ext.errMode = 'none';
+import { PagedFrame, SortHeader } from './common/PagedTable';
 export default function Sales() {
     const modalBody = useRef(null);
     const dispatch = useDispatch();
-    const tableRef = useRef();
     const [ closing_cash ] = useState(0);
     const { setSession, setActiveSession } = useSearch();
     const [ taxes, setTaxAmounts] = useState([]);
     const [ order, setOrder ] = useState({});
-    const [ orders, setOrders] = useState([]);
     const [ orderProducts, setOrderProducts] = useState([]);
     const [ open, setModal ] = useState(false);
     const [ reportModal, setReportModal ] = useState(false);
@@ -220,63 +218,61 @@ export default function Sales() {
         }
     }
 
-    useEffect(()=> {
-        axios.get('orders').then(({data}) => setOrders(data.orders)).catch(()=>{})
-        return () => null
-    },[])
+    // The order list, one page at a time from the server (GET orders/list). Before, every order with
+    // its cart came in (77,000 orders, 56 MB on the shop's till) and DataTables built them all: the
+    // till froze for many seconds. Same columns, search, sorting, date filter and look as before.
+    const [ search, setSearch ] = useState('');
+    const [ dateFilter, setDateFilter ] = useState('');
+    const [ page, setPage ] = useState(0);
+    const [ pageLength, setPageLength ] = useState(10);
+    const [ sort, setSort ] = useState(null); // null: newest first, as before
+    const [ listState, setListState ] = useState({ rows: [], total: 0, filtered: 0, loaded: false });
+    const request = useRef(0);
 
     useEffect(() => {
-        let table = $(tableRef.current).DataTable({
-            data: orders,
-            processing: true,
-            paging: true,
-            lengthMenu: [10, 25, 50, 100],
-            pageLength: 10,
-            searching: true,
-            info: true,
-            ordering: true,
-            order: [],
-            columns:[
-                { title:'Order ID', data:'id'},
-                { title:'Date', data:null, render: row => formatDatefromTimestamp(row.created_at)},
-                { title:'Cash Register-ID', data:null, render: (ro) => ro.session?.cash_register_id},
-                { title:'Session ID', data:'session_id'},
-                { title:"Amount", data: null, render: row => currency + ' ' + parseFloat(row.amount).toFixed(2)},
-                { title:"Cashier", data:null, render:row => row.cashier?.name },
-                { title:"Action", data:null, render:row => `<a class="text-decoration-none" type="button" data-id="${row.id}">View</a>` },
-            ],
-            rowCallback: function (row, data) {
-                if (!data.register || !data.register?.status) {
-                    $(row).addClass("activated")
-                }
-            }
-        });
-        // 
-        if(orders?.length) {
-            let db_dates = orders.map( ro => formatDatefromTimestamp(ro.created_at, true));
-            setDateOptions(db_dates.filter((obj, index, self) =>
-              index === self.findIndex((o) => o === obj)
-            ));
-        } 
-        $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-            const nameFilter = $('select[name=dates]').val();
-            const date = data[1];// column 0 = Category
-            if (!nameFilter || date.split(' ')[0] === nameFilter) {
-                return true;
-            }
-            return false;
-        });
-        $('select[name=dates]').select2()
-        $('select[name=dates]').on('change', function(){
-            table.draw()
-        })
-        document.activeElement.blur();
-        // table.rows().invalidate().draw();
-        $(tableRef.current).on('click', 'a', e=> view(e.target.dataset.id))
-        // $(tableRef.current).on('ondrop', e => handleDrop(e))
-        return ()=> $(tableRef.current).DataTable().destroy();
-        
-    },[orders])
+        const id = ++request.current;
+        // Typing in the search box: wait a moment, so not every key asks the server.
+        const timer = setTimeout(() => {
+            axios.get('orders/list', { params: { start: page * pageLength, length: pageLength, search, date: dateFilter, sort: sort?.key || '', dir: sort?.dir || 'asc', currency } })
+                .then(({ data }) => {
+                    if (id !== request.current) return; // an answer to an older question
+                    setListState({ rows: data.rows || [], total: data.total || 0, filtered: data.filtered || 0, loaded: true });
+                })
+                .catch(() => id === request.current && setListState((s) => ({ ...s, loaded: true })));
+        }, search ? 250 : 0);
+        return () => clearTimeout(timer);
+    }, [page, pageLength, search, dateFilter, sort, currency]);
+    // A new search, date, page size or order starts on the first page (as DataTables did).
+    useEffect(() => setPage(0), [search, dateFilter, pageLength, sort]);
+
+    // The days that have orders, for "Filter By Date".
+    useEffect(() => {
+        axios.get('orders/dates').then(({ data }) => setDateOptions(data.dates || [])).catch(() => {});
+    }, []);
+    // The date filter keeps its select2 look; select2 reports a choice as a jQuery change.
+    useEffect(() => {
+        const select = $('select[name=dates]');
+        select.select2();
+        select.on('change', () => setDateFilter(select.val() || ''));
+        return () => {
+            select.off('change');
+            try { select.select2('destroy'); } catch (e) { /* already gone */ }
+        };
+    }, []);
+
+    const toggleSort = key => setSort(s => (s && s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
+    const paging = {
+        page,
+        pages: Math.max(1, Math.ceil(listState.filtered / pageLength)),
+        setPage,
+        pageLength,
+        setPageLength,
+        lengths: [10, 25, 50, 100],
+        matched: listState.filtered,
+        total: listState.total,
+        sort,
+        toggleSort,
+    };
 
     const [ preset ] = useState('')
     useEffect(()=> {
@@ -300,14 +296,42 @@ export default function Sales() {
                                     <select name='dates' style={{width:170, borderRadius:20}}>
                                         <option value=""> Filter By Date</option>
                                         <option value=""> Reset </option>
-                                        {dateOpts.map( ro => <option>{ro}</option>)}
+                                        {dateOpts.map( ro => <option key={ro}>{ro}</option>)}
                                     </select>
                                 </div>
                             </div>
                         </div>
                         <div className="card-body">
                             <div className="table-responsive">
-                                <table className="table table-hover table-bordered" ref={tableRef} />
+                                <PagedFrame paging={paging} search={search} onSearch={setSearch} idPrefix="sales">
+                                <table className="table table-hover table-bordered dataTable" style={{width:'100%'}}>
+                                    <thead>
+                                        <tr>
+                                            <SortHeader label="Order ID" columnKey="id" paging={paging} />
+                                            <SortHeader label="Date" columnKey="date" paging={paging} />
+                                            <SortHeader label="Cash Register-ID" columnKey="register" paging={paging} />
+                                            <SortHeader label="Session ID" columnKey="session" paging={paging} />
+                                            <SortHeader label="Amount" columnKey="amount" paging={paging} />
+                                            <SortHeader label="Cashier" columnKey="cashier" paging={paging} />
+                                            <th>Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {listState.rows.map(row => (
+                                            <tr key={row.id} className={row.closed ? 'activated' : ''}>
+                                                <td>{row.id}</td>
+                                                <td>{row.date}</td>
+                                                <td>{row.register_id}</td>
+                                                <td>{row.session_id}</td>
+                                                <td>{row.amount}</td>
+                                                <td>{row.cashier}</td>
+                                                <td><a className="text-decoration-none" type="button" href="#view" onClick={e => { e.preventDefault(); view(row.id); }}>View</a></td>
+                                            </tr>
+                                        ))}
+                                        {!listState.rows.length && <tr><td colSpan={7} className='dt-empty'>{!listState.loaded ? 'Loading…' : listState.total ? 'No matching records found' : 'No data available in table'}</td></tr>}
+                                    </tbody>
+                                </table>
+                                </PagedFrame>
                             </div>
                         </div>
                     </div>

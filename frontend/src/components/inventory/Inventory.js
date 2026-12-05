@@ -8,7 +8,7 @@ import labelImg from '../../asset/images/default.png';
 import toast from 'react-hot-toast';
 import { useSearch } from '../../contexts/SearchContext';
 import SearchBoard from '../pos/SearchBoard';
-import { PagedFrame, SortHeader, matchesSearch, textType, usePagedRows } from './PagedTable';
+import { PagedFrame, SortHeader, matchesSearch, textType, usePagedRows } from '../common/PagedTable';
 
 // DataTables read each cell's HTML, trimmed, so a name like "1&1" was compared as "1&amp;1".
 const asCellHtml = (text) => String(text ?? '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
