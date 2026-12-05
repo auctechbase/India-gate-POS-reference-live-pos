@@ -1,19 +1,41 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IMAGE_URL } from '../../config';
 import TouchKeyboard from '../common/TouchKeyboard';
-import { useSelector } from 'react-redux'; 
+import { useSelector } from 'react-redux';
 import { useGetProductsQuery, useTogglePOSMutation, useUpdateStockMutation } from '../../features/centerSlice';
 import {chunk, dealHost} from '../../helpers/utils';
-import $ from 'jquery';
 import labelImg from '../../asset/images/default.png';
 import toast from 'react-hot-toast';
 import { useSearch } from '../../contexts/SearchContext';
 import SearchBoard from '../pos/SearchBoard';
+import { PagedFrame, SortHeader, matchesSearch, textType, usePagedRows } from './PagedTable';
+
+// DataTables read each cell's HTML, trimmed, so a name like "1&1" was compared as "1&amp;1".
+const asCellHtml = (text) => String(text ?? '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const isNumberOrEmpty = (v) => v === null || v === undefined || String(v).trim() === '' || /^-?\d+(\.\d+)?$/.test(String(v).trim());
+
+/**
+ * Sortable columns of the list, ordered the way DataTables did (its type detection on the data):
+ * names as "string-utf8" when any has a non-ASCII character, prices as formatted numbers ("€ 1.95"),
+ * barcodes as numbers when they all are, else as text. (Image and POS status were not usefully
+ * sortable; Stock was not either, its cell held the Edit button, and now sorts by the quantity.)
+ */
+function listColumns(rows) {
+    const names = rows.map((r) => asCellHtml(r.name));
+    const codes = rows.map((r) => r.code);
+    return {
+        name: { value: (row) => asCellHtml(row.name), type: textType(names) },
+        price: { value: (row) => row.price, type: 'number' },
+        code: { value: (row) => asCellHtml(row.code), type: codes.every(isNumberOrEmpty) ? 'number' : textType(codes) },
+        quantity: { value: (row) => row.quantity, type: 'number' },
+    };
+}
+// The grid's rows are already searched and sorted (gridRows): the pager only pages them.
+const NO_TEXT = () => '';
+const NO_COLUMNS = {};
 
 function Inventory() {
 
-    const tableRef = useRef(); 
-    const listtableRef = useRef();
     const keyboardRef = useRef();
 
     const [ view, setView] = useState('list');
@@ -37,62 +59,41 @@ function Inventory() {
     const [ hovered, setHovered ] = useState('');
     const [ stock, setStock] = useState({id:'',stock:0});
     
-    const [ gridData, setGrid ] = useState([]);
-
     useEffect(()=> {
-        if(gotProducts) { 
-            setRowData(data.products)
-            setGrid(chunk(data.products.map( ({id, name, image, price, quantity, pos, ...rest }) => ({id, name, image:`${IMAGE_URL}/${image}`, price, quantity, pos })), 3))
-        } 
+        if(gotProducts) setRowData(data.products)
         return () => null
     },[ gotProducts, data ])
 
+    // The search box, the top bar's search and the on-screen search keyboard (SearchBoard) all
+    // share searchQuery; it is cleared when leaving the page, as before.
+    const [ filter, setFilter ] = useState('');
     useEffect(()=>{
-        $('.dt-input').val(searchQuery).trigger('keyup')
-        return () => setSearchQuery('')
+        setFilter(typeof searchQuery === 'string' ? searchQuery : '')
     },[searchQuery])
+    useEffect(() => () => setSearchQuery(''), [setSearchQuery])
+    const onSearch = value => { setFilter(value); setSearchQuery(value) }
 
     useEffect(()=>{
         keyboardRef.current?.setInput(preset)
     },[preset])
 
-    useEffect(() => {
-        $(tableRef.current).DataTable({
-            paging: true,
-            searching: true,
-            info: true,
-            ordering: true,
-            processing:true,
-            lengthMenu:[ 15,25,50]
-        });
-        $.fn.DataTable.ext.errMode = 'none';
-        return () => null
-      }, [view, rowData, gotProducts]);
-
-    useEffect(() => {
-        if(rowData.length) {
-            $(listtableRef.current).DataTable({
-                paging: true,
-                searching: true,
-                info: true,
-                ordering: true,
-                lengthMenu:[ 15,25,50 ]
-            });
-        }
-        $('.dt-input').on('click', function(){
-            setFocused(true)
-        })
-        $.fn.DataTable.ext.errMode = 'none';
-        return ()=> $(listtableRef.current).DataTable().destroy()
-        
-    }, [view, rowData]);
+    // Only the page on screen is built (it was every product, 10-20 s per visit). Searched over
+    // the name, price and barcode, like DataTables; sorted by name until a title is tapped.
+    const rowText = useCallback(row => `${row.name} ${currency} ${row.price} ${row.code ?? ''}`, [currency]);
+    const columns = useMemo(() => listColumns(rowData), [rowData]);
+    const listPaging = usePagedRows(rowData, { search: filter, toText: rowText, columns, initialSort: { key: 'name', dir: 'asc' } });
+    // The grid shows the same products (searched, by name), three to a row, 15/25/50 rows a page.
+    const gridRows = useMemo(() => chunk(
+        rowData
+            .filter(p => matchesSearch(rowText(p), filter))
+            .sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? ''), undefined, { sensitivity: 'base' }))
+            .map(({id, name, image, price, quantity, pos }) => ({id, name, image:`${IMAGE_URL}/${image}`, price, quantity, pos })),
+        3), [rowData, filter, rowText]);
+    const gridPaging = usePagedRows(gridRows, { search: '', toText: NO_TEXT, columns: NO_COLUMNS, initialSort: null });
+    const setGridPage = gridPaging.setPage;
+    useEffect(() => setGridPage(0), [filter, setGridPage]);
 
     const handleView = view => {
-        if(view==='grid') {
-            $(listtableRef.current).DataTable().destroy();
-        } else {
-            $(tableRef.current).DataTable().destroy();
-        }
         setView(view)
     }
 
@@ -144,19 +145,20 @@ function Inventory() {
                             </div>
                         </form>
                         <div className="card-body" style={{ height:'200%',width:'100%' }}>
-                            {view==='list' && <table className='table' ref={listtableRef}>
+                            {view==='list' && <PagedFrame paging={listPaging} search={filter} onSearch={onSearch} onSearchClick={() => setFocused(true)}>
+                            <table className='table dataTable' style={{width:'100%'}}>
                                 <thead>
                                     <tr>
-                                        <th>Name</th>
-                                        <th>Price</th>
-                                        <th>Barcode</th>
-                                        <th>Stock</th>
+                                        <SortHeader label="Name" columnKey="name" paging={listPaging} />
+                                        <SortHeader label="Price" columnKey="price" paging={listPaging} />
+                                        <SortHeader label="Barcode" columnKey="code" paging={listPaging} />
+                                        <SortHeader label="Stock" columnKey="quantity" paging={listPaging} />
                                         <th>POS status</th>
                                         <th>Image</th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {rowData.map( row => <tr key={row.id}> 
+                                    {listPaging.pageRows.map( row => <tr key={row.id}>
                                         <td onMouseOver={()=>setHovered('')}>{row.name}</td>
                                         <td onMouseOver={()=>setHovered('')}>{currency +' '+row.price}</td>
                                         <td onMouseOver={()=>setHovered('')}>{row.code}</td>
@@ -181,9 +183,9 @@ function Inventory() {
                                             <div className='plate'></div>
                                         </td>
                                         <td className='position-relative img'>
-                                            <img 
+                                            <img
                                                 className='img-fluid img-thumbnail'
-                                                src={dealHost(row.image??labelImg)} 
+                                                src={dealHost(row.image??labelImg)}
                                                 onMouseEnter={()=>setHovered(row.id)}
                                                 onError={handleImgError}
                                                 alt=''
@@ -193,10 +195,13 @@ function Inventory() {
                                             }
                                         </td>
                                     </tr>)}
+                                    {!listPaging.pageRows.length && <tr><td colSpan={6} className='dt-empty'>{rowData.length ? 'No matching records found' : gotProducts ? 'No data available in table' : 'Loading…'}</td></tr>}
                                 </tbody>
-                            </table>}
+                            </table>
+                            </PagedFrame>}
                             {view === 'grid' && (
-                                <table ref={tableRef} className='table grid-view'>
+                                <PagedFrame paging={gridPaging} search={filter} onSearch={onSearch} onSearchClick={() => setFocused(true)}>
+                                <table className='table grid-view dataTable' style={{width:'100%'}}>
                                     <thead>
                                         <tr className='d-none'>
                                             <th>Col</th>
@@ -205,7 +210,7 @@ function Inventory() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        { gridData.map( (chunk,i) => <tr key={i}>
+                                        { gridPaging.pageRows.map( (chunk) => <tr key={chunk.map(p => p.id).join('-')}>
                                             { chunk.map( row => (<td key={row.id} colSpan={ chunk.length < 3 ? chunk.length: 0 }> <div className={`card-body d-flex grid-view`} >
                                                 <div className={`col-9 d-block`}>
                                                     <div className={`row`}>
@@ -230,10 +235,12 @@ function Inventory() {
                                                 <div className="col-3 text-center">
                                                     <img src={dealHost(row.image??labelImg)} onError={handleImgError} alt=''/>
                                                 </div>
-                                            </div></td>)) }    
+                                            </div></td>)) }
                                         </tr>)}
+                                        {!gridPaging.pageRows.length && <tr><td colSpan={3} className='dt-empty'>{rowData.length ? 'No matching records found' : gotProducts ? 'No data available in table' : 'Loading…'}</td></tr>}
                                     </tbody>
                                 </table>
+                                </PagedFrame>
                             )}
                         </div>
                     </div>
