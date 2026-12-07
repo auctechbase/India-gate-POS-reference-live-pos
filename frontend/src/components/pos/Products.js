@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import labelImg from '../../asset/images/default.png';
 import { dealHost } from '../../helpers/utils';
 import { categoryAccent } from '../../helpers/categoryColors';
@@ -11,6 +12,31 @@ const toAmount = (value) => {
 };
 
 const formatQty = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+
+// Only the first rows of tiles are drawn, more follow while scrolling down. Drawing every tile at
+// once froze the till: a cleared search draws all 7,051 products (10 s on a slow PC, and every scan
+// after it took 2 s), the first letter of a search thousands, a big category 640.
+const ROWS = 12;
+
+/** How many rows to draw; `endRef` goes on an element below them. Starts again for another list. */
+function useRowsWhileScrolling(products) {
+    const endRef = useRef(null);
+    const [drawn, setDrawn] = useState({ products, rows: ROWS });
+    const rows = drawn.products === products ? drawn.rows : ROWS;
+    const more = rows < products.length;
+
+    useEffect(() => {
+        if (!more || !endRef.current) return undefined;
+        // A new observer for every batch: it reports at once when the end is still in reach.
+        const observer = new IntersectionObserver((entries) => {
+            if (entries.some(e => e.isIntersecting)) setDrawn({ products, rows: rows + ROWS });
+        }, { rootMargin: '0px 0px 1000px 0px' });
+        observer.observe(endRef.current);
+        return () => observer.disconnect();
+    }, [products, rows, more]);
+
+    return { rows, more, endRef };
+}
 
 function Products({
     products,
@@ -27,6 +53,7 @@ function Products({
     currency = '€',
     offerBadges = new Map()
 }) {
+    const { rows, more, endRef } = useRowsWhileScrolling(products);
     const handleImgError = e => { e.target.onerror = null; e.target.src = labelImg; };
     const colClass = `col-md-${chunkSize === 6 ? '2' : '3'}`;
     // The first two categories always showed pictures (produce picked by photo); keep that,
@@ -45,7 +72,7 @@ function Products({
                 </div>
             </div>)
         }
-        { products.map((row, k) => (<div className='row mt-3' key={k}>
+        { products.slice(0, rows).map((row, k) => (<div className='row mt-3' key={k}>
                 {row.map((product, i) => {
                     const left = toAmount(product.quantity) - toAmount(cartStocks[product.id]);
                     // Same rule as before the redesign (an unknown cart count never means "out").
@@ -92,6 +119,7 @@ function Products({
                 })}
             </div>))
         }
+        { more && <div ref={endRef} style={{ height: 1 }} aria-hidden='true' /> }
     </div>
     )
 }

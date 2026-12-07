@@ -1,0 +1,1 @@
+"use strict";(globalThis.webpackChunkpos_frontend||=[]).push([[328],{9328(e,r,n){n.r(r),n.d(r,{default:()=>s});n(3106);var t=n(6778);function s(){return(0,t.jsx)(t.Fragment,{children:"Register"})}}}]);
